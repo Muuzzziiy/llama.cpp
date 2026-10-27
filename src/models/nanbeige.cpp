@@ -87,6 +87,10 @@ llama_model_nanbeige::graph::graph(const llm_graph_params & params) :
     const int n_phys  = nb.n_layer_phys > 0 ? nb.n_layer_phys : (int) n_layer;
     const int n_loops = nb.n_loops > 0 ? nb.n_loops : 1;
 
+    // run only the first n_loops_run loops if requested (llama_set_n_loops, used for self-speculative drafts)
+    const int n_loops_run = cparams.n_loops_run > 0 && cparams.n_loops_run < n_loops ? cparams.n_loops_run : n_loops;
+    const int n_layer_run = n_phys * n_loops_run;
+
     ggml_tensor * cur;
     ggml_tensor * inpL;
 
@@ -102,7 +106,7 @@ llama_model_nanbeige::graph::graph(const llm_graph_params & params) :
 
     ggml_tensor * inp_out_ids = build_inp_out_ids();
 
-    for (int il = 0; il < n_layer; ++il) {
+    for (int il = 0; il < n_layer_run; ++il) {
         res->t_layer_inp[il] = inpL;
         ggml_tensor * inpSA = inpL;
 
@@ -127,7 +131,7 @@ llama_model_nanbeige::graph::graph(const llm_graph_params & params) :
             cb(cur, "attn_out", il);
         }
 
-        if (il == n_layer - 1 && inp_out_ids) {
+        if (il == n_layer_run - 1 && inp_out_ids) {
             cur   = ggml_get_rows(ctx0, cur,   inp_out_ids);
             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
         }
@@ -155,7 +159,7 @@ llama_model_nanbeige::graph::graph(const llm_graph_params & params) :
 
         if (n_loops > 1 &&
             ((il + 1) % n_phys) == 0 &&
-            (il + 1) < n_layer &&
+            (il + 1) < n_layer_run &&
             !nb.skip_loop_final_norm) {
             cur = build_norm(inpL, model.output_norm, NULL, LLM_NORM_RMS, il);
             cb(cur, "loop_norm", il);

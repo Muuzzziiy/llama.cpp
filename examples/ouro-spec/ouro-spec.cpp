@@ -70,6 +70,10 @@ int main(int argc, char ** argv) {
         for (std::string x; std::getline(gs, x, ','); ) gammas.push_back(atoi(x.c_str()));
     }
     const int n_predict = env_int("OURO_NPREDICT", 256), force = env_int("OURO_FORCE_LOOPS", 0);
+    if (force != 0 && (trace || gammas.size() != 1 || gammas[0] != 0)) {
+        fprintf(stderr, "OURO_FORCE_LOOPS is only for plain decoding (gamma 0, no trace)\n");
+        return 1;
+    }
     if (K >= 4) {
         fprintf(stderr, "warning: OURO_DRAFT_LOOPS=%d drafts with all loops, for testing only\n", K);
     }
@@ -101,6 +105,7 @@ int main(int argc, char ** argv) {
             llama_set_n_loops(ctx, force);
             const int64_t t0 = ggml_time_us();
             decode(ctx, batch, prompt, 0, false);
+            llama_synchronize(ctx); // llama_decode does not wait for the GPU
             const int64_t t1 = ggml_time_us();
 
             std::vector<llama_token> out; std::string text, tops, rounds_s, trace_s;

@@ -133,6 +133,10 @@ LLAMA_API void llama_set_embeddings_nextn(struct llama_context * ctx, bool value
 // chain multiple trained NextN heads. Default 0 (first head).
 LLAMA_API void llama_set_nextn_layer_offset(struct llama_context * ctx, int32_t offset);
 
+// Looped models (Ouro): run only the first n_loops loops for the next decodes, 0 = all loops.
+// Used for self-speculative decoding: draft with fewer loops, verify with all of them.
+LLAMA_API void llama_set_n_loops(struct llama_context * ctx, int32_t n_loops);
+
 // Marks the entries that a decision head (clef, vllm-decision2) reads, the default is 0
 // See https://github.com/ggml-org/llama.cpp/pull/29831 for details
 // A run of entries with the same value is one span, spans must be separated by entries with value 0

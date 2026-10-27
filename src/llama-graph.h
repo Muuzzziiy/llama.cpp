@@ -903,6 +903,11 @@ struct llm_graph_params {
             return false;
         }
 
+        // a 1-loop and a 4-loop graph can have the same shape, so the loop count must match
+        if (cparams.n_loops_run != other.cparams.n_loops_run) {
+            return false;
+        }
+
         return
             cparams.embeddings              == other.cparams.embeddings              &&
             cparams.embeddings_nextn        == other.cparams.embeddings_nextn        &&

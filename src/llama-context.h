@@ -137,6 +137,7 @@ struct llama_context {
     bool set_state_src(llama_context * src);
     bool supports_state_row() const;
     void set_nextn_layer_offset(int32_t offset);
+    void set_n_loops_run(int32_t n_loops);
     void set_causal_attn(bool value);
     void set_warmup(bool value);
 

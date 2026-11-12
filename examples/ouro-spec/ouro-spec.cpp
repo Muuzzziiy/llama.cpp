@@ -14,12 +14,14 @@
 //   env OURO_NPREDICT=N     max new tokens (default 256)
 //   env OURO_FORCE_LOOPS=k  test only: prefill and plain decoding with k loops (compare with a num_loops=k GGUF)
 //   env OURO_TEMP=t         sampling temperature, 0 = greedy (default 0); also OURO_TOP_K (40), OURO_TOP_P (0.95), OURO_SEED (1)
+//   env OURO_DRAFT_PMIN=p   stop drafting when the K-loop top-1 prob (softmax at temp 1) is below p, 0 = off (default 0)
 
 #include "llama.h"
 #include "../src/llama-ext.h"
 #include "ggml.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -45,6 +47,15 @@ static llama_token argmax(const float * logits, int n_vocab, llama_token * id2 =
     }
     if (id2) { *id2 = b2; *l1 = logits[b1]; *l2 = logits[b2]; }
     return b1;
+}
+
+// softmax prob of the top token, given its logit lmax
+static float top1_prob(const float * logits, int n_vocab, float lmax) {
+    double sum = 0.0;
+    for (int i = 0; i < n_vocab; ++i) {
+        sum += exp(logits[i] - lmax);
+    }
+    return (float) (1.0 / sum);
 }
 
 // decode tokens at positions pos0.., all rows output if all_out, else only the last row
@@ -81,6 +92,7 @@ int main(int argc, char ** argv) {
         fprintf(stderr, "warning: OURO_DRAFT_LOOPS=%d drafts with all loops, for testing only\n", K);
     }
     const float temp = getenv("OURO_TEMP") ? atof(getenv("OURO_TEMP")) : 0.0f;
+    const float pmin = getenv("OURO_DRAFT_PMIN") ? atof(getenv("OURO_DRAFT_PMIN")) : 0.0f;
     if (temp > 0.0f && trace) {
         fprintf(stderr, "OURO_TRACE is greedy only\n");
         return 1;
@@ -171,15 +183,20 @@ int main(int argc, char ** argv) {
                     id_last = pick(-1);
                     done = commit(id_last, llama_get_logits_ith(ctx, -1));
                 } else {
-                    // draft g tokens with K loops, one at a time
+                    // draft up to g tokens with K loops, one at a time; stop early when the top-1 prob is below pmin
                     llama_set_n_loops(ctx, K);
                     std::vector<llama_token> draft;
                     llama_token cur = id_last;
                     for (int j = 0; j < g; ++j) {
                         decode(ctx, batch, {cur}, n_past + j, false);
-                        cur = argmax(llama_get_logits_ith(ctx, -1), n_vocab);
+                        const float * lg = llama_get_logits_ith(ctx, -1);
+                        cur = argmax(lg, n_vocab);
+                        if (pmin > 0.0f && top1_prob(lg, n_vocab, lg[cur]) < pmin) {
+                            break;
+                        }
                         draft.push_back(cur);
                     }
+                    const int gd = (int) draft.size();
                     // drop the draft KV, then verify [id_last, d1..dg] in one batch with all loops
                     llama_memory_seq_rm(mem, 0, n_past, -1);
                     llama_set_n_loops(ctx, 0);
@@ -190,7 +207,7 @@ int main(int argc, char ** argv) {
                     // the first token that differs (or the one after all g drafts) is the bonus
                     int a = 0;
                     llama_token bonus = pick(0);
-                    while (a < g && bonus == draft[a] && !done) {
+                    while (a < gd && bonus == draft[a] && !done) {
                         done = commit(bonus, llama_get_logits_ith(ctx, a));
                         a++;
                         if (!done) bonus = pick(a);
@@ -200,7 +217,7 @@ int main(int argc, char ** argv) {
                     llama_memory_seq_rm(mem, 0, n_past + a + 1, -1);
                     n_past += a + 1; id_last = bonus;
                     rounds++; accepted += a;
-                    rounds_s += (rounds_s.empty() ? "" : ",") + std::string("[") + std::to_string(g) + "," + std::to_string(a) + "]";
+                    rounds_s += (rounds_s.empty() ? "" : ",") + std::string("[") + std::to_string(gd) + "," + std::to_string(a) + "]";
                 }
                 if (llama_memory_seq_pos_max(mem, 0) != n_past - 1) {
                     fprintf(stderr, "KV position mismatch: pos_max %d, n_past %d\n", (int) llama_memory_seq_pos_max(mem, 0), n_past);

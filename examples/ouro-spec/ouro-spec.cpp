@@ -1,6 +1,8 @@
 // Lossless self-speculative decoding for looped models (Ouro): one context and one copy of the weights.
 // The draft runs only the first K loops (llama_set_n_loops), the verification runs all loops.
-// Greedy only, one sequence.
+// One sequence. Greedy by default. With OURO_TEMP > 0 every committed token is sampled from the full-loop row
+// (the draft stays greedy), so the output has the same distribution as plain sampling, and with the same seed the
+// same tokens, since the sampler draws once per committed token in both cases.
 //
 // usage: llama-ouro-spec <model.gguf> <prompts.txt> <out.jsonl>
 //   prompts.txt : one prompt per line, "<id> <token> <token> ..." (token ids)
@@ -11,6 +13,7 @@
 //   env OURO_UBATCH=N       physical batch size (default 512)
 //   env OURO_NPREDICT=N     max new tokens (default 256)
 //   env OURO_FORCE_LOOPS=k  test only: prefill and plain decoding with k loops (compare with a num_loops=k GGUF)
+//   env OURO_TEMP=t         sampling temperature, 0 = greedy (default 0); also OURO_TOP_K (40), OURO_TOP_P (0.95), OURO_SEED (1)
 
 #include "llama.h"
 #include "../src/llama-ext.h"
@@ -77,6 +80,11 @@ int main(int argc, char ** argv) {
     if (K >= 4) {
         fprintf(stderr, "warning: OURO_DRAFT_LOOPS=%d drafts with all loops, for testing only\n", K);
     }
+    const float temp = getenv("OURO_TEMP") ? atof(getenv("OURO_TEMP")) : 0.0f;
+    if (temp > 0.0f && trace) {
+        fprintf(stderr, "OURO_TRACE is greedy only\n");
+        return 1;
+    }
 
     llama_backend_init();
     llama_model_params mp = llama_model_default_params();
@@ -112,6 +120,20 @@ int main(int argc, char ** argv) {
             bool done = false;
             int n_past = (int) prompt.size(), rounds = 0, accepted = 0;
 
+            // fresh sampler per run, so every run of a prompt starts from the same seed
+            llama_sampler * smpl = nullptr;
+            if (temp > 0.0f) {
+                smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
+                llama_sampler_chain_add(smpl, llama_sampler_init_top_k(env_int("OURO_TOP_K", 40)));
+                llama_sampler_chain_add(smpl, llama_sampler_init_top_p(getenv("OURO_TOP_P") ? atof(getenv("OURO_TOP_P")) : 0.95f, 1));
+                llama_sampler_chain_add(smpl, llama_sampler_init_temp(temp));
+                llama_sampler_chain_add(smpl, llama_sampler_init_dist(env_int("OURO_SEED", 1)));
+            }
+            // token for output row idx of the last decode: argmax, or one draw from the sampler
+            auto pick = [&](int idx) {
+                return smpl ? llama_sampler_sample(smpl, ctx, idx) : argmax(llama_get_logits_ith(ctx, idx), n_vocab);
+            };
+
             // commit one token; returns true when generation must stop
             auto commit = [&](llama_token tok, const float * logits) {
                 llama_token id2; float l1, l2;
@@ -124,7 +146,7 @@ int main(int argc, char ** argv) {
                 return llama_vocab_is_eog(vocab, tok) || (int) out.size() >= n_predict || text.find("\n\nQuestion:") != std::string::npos;
             };
 
-            llama_token id_last = argmax(llama_get_logits_ith(ctx, -1), n_vocab);
+            llama_token id_last = pick(-1);
             done = commit(id_last, llama_get_logits_ith(ctx, -1));
 
             while (!done) {
@@ -143,10 +165,10 @@ int main(int argc, char ** argv) {
                     n_past += 1; id_last = t4;
                     done = commit(t4, llama_get_logits_ith(ctx, -1));
                 } else if (g == 0) {
-                    // plain greedy step with all loops
+                    // plain step with all loops
                     decode(ctx, batch, {id_last}, n_past, false);
                     n_past += 1;
-                    id_last = argmax(llama_get_logits_ith(ctx, -1), n_vocab);
+                    id_last = pick(-1);
                     done = commit(id_last, llama_get_logits_ith(ctx, -1));
                 } else {
                     // draft g tokens with K loops, one at a time
@@ -164,11 +186,15 @@ int main(int argc, char ** argv) {
                     std::vector<llama_token> vb = {id_last};
                     vb.insert(vb.end(), draft.begin(), draft.end());
                     decode(ctx, batch, vb, n_past, true);
-                    // accept the longest prefix where the full model agrees, plus its next token (bonus)
+                    // row a gives the full model's token after id_last, d1..da: keep the drafts while it agrees,
+                    // the first token that differs (or the one after all g drafts) is the bonus
                     int a = 0;
-                    while (a < g && argmax(llama_get_logits_ith(ctx, a), n_vocab) == draft[a]) a++;
-                    for (int i = 0; i < a && !done; ++i) done = commit(draft[i], llama_get_logits_ith(ctx, i));
-                    const llama_token bonus = argmax(llama_get_logits_ith(ctx, a), n_vocab);
+                    llama_token bonus = pick(0);
+                    while (a < g && bonus == draft[a] && !done) {
+                        done = commit(bonus, llama_get_logits_ith(ctx, a));
+                        a++;
+                        if (!done) bonus = pick(a);
+                    }
                     if (!done) done = commit(bonus, llama_get_logits_ith(ctx, a));
                     // keep KV for id_last, d1..da; the rows after them belong to rejected drafts
                     llama_memory_seq_rm(mem, 0, n_past + a + 1, -1);
@@ -182,6 +208,9 @@ int main(int argc, char ** argv) {
                 }
             }
             const int64_t t2 = ggml_time_us();
+            if (smpl) {
+                llama_sampler_free(smpl);
+            }
 
             std::string toks;
             for (size_t i = 0; i < out.size(); ++i) toks += (i ? "," : "") + std::to_string(out[i]);

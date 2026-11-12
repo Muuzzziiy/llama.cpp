@@ -15,6 +15,7 @@
 //   env OURO_FORCE_LOOPS=k  test only: prefill and plain decoding with k loops (compare with a num_loops=k GGUF)
 //   env OURO_TEMP=t         sampling temperature, 0 = greedy (default 0); also OURO_TOP_K (40), OURO_TOP_P (0.95), OURO_SEED (1)
 //   env OURO_DRAFT_PMIN=p   stop drafting when the K-loop top-1 prob (softmax at temp 1) is below p, 0 = off (default 0)
+//   env OURO_NCTX=N         context size (default 2048); OURO_KV_Q8=1: q8_0 K/V cache with flash attention
 
 #include "llama.h"
 #include "../src/llama-ext.h"
@@ -103,7 +104,12 @@ int main(int argc, char ** argv) {
     mp.n_gpu_layers = 999;
     llama_model * model = llama_model_load_from_file(argv[1], mp);
     llama_context_params cp = llama_context_default_params();
-    cp.n_ctx = 2048; cp.n_batch = 2048; cp.n_ubatch = env_int("OURO_UBATCH", 512);
+    cp.n_ctx = env_int("OURO_NCTX", 2048); cp.n_batch = 2048; cp.n_ubatch = env_int("OURO_UBATCH", 512);
+    if (env_int("OURO_KV_Q8", 0)) {
+        // q8_0 K and V cache; a quantized V cache needs flash attention
+        cp.type_k = GGML_TYPE_Q8_0; cp.type_v = GGML_TYPE_Q8_0;
+        cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+    }
     llama_context * ctx = llama_init_from_model(model, cp);
     const llama_vocab * vocab = llama_model_get_vocab(model);
     const int n_vocab = llama_vocab_n_tokens(vocab), n_ctx = (int) llama_n_ctx(ctx);

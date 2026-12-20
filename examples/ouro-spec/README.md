@@ -41,6 +41,14 @@ OURO_GAMMA=7 OURO_DRAFT_LOOPS=1 ./build/bin/llama-ouro-spec model.gguf prompts.t
 - `prompts.txt`: one prompt per line, `<id> <token id> <token id> ...` (already tokenized).
 - `out.jsonl`: one line per prompt and draft length, with the generated tokens, timings and accepted-draft counts.
 
+Or, in one command: tokenize the 10 sample GSM8K questions in `examples/ouro-spec/questions.txt`, run plain and
+self-speculative decoding on them, and print the speedup and whether the outputs match:
+
+```sh
+cmake --build build --config Release -j --target llama-tokenize llama-ouro-spec
+python3 examples/ouro-spec/compare.py -m model.gguf
+```
+
 Options (environment variables):
 
 | variable | meaning | default |

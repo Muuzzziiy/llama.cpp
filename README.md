@@ -97,7 +97,15 @@ flip the choice (the 6/50 differences for Q4_K_M above). With single-row batches
 - Depends on an unmerged PR; the API may change upstream.
 - Only tested on NVIDIA GPUs (CUDA); not yet tested on other GPUs.
 
+## Related work
+
+Drafting with the early loops of a looped model is not new. See
+[WaveFront Decoding](https://arxiv.org/abs/2609.23033) (Ha and Kim, 2026), which also
+evaluates a draft-then-verify baseline, and
+[LoopSpec](https://github.com/yichuan-w/loopspec). This repository is a small llama.cpp
+implementation of draft-then-verify for Ouro. It does not claim a new method.
+
 ## License and credits
 
 MIT, same as llama.cpp (see `LICENSE` at the repository root). Ouro model support by the author of PR #29823.
-The idea is my own; the coding was assisted by Claude Opus 5.5. I take full responsibility for this work.
+The coding was assisted by Claude Opus 5.5. I take full responsibility for this work.
